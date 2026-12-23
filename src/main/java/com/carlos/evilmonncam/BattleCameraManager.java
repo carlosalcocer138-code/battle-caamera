@@ -4,11 +4,14 @@ import com.cobblemon.mod.common.client.CobblemonClient;
 import com.cobblemon.mod.common.client.battle.ActiveClientBattlePokemon;
 import com.cobblemon.mod.common.client.battle.ClientBattle;
 import com.cobblemon.mod.common.client.battle.ClientBattleActor;
+import com.cobblemon.mod.common.client.battle.ClientBattlePokemon;
 import com.cobblemon.mod.common.entity.pokemon.PokemonEntity;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.entity.Entity;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
+import java.lang.reflect.Method;
 import java.util.UUID;
 
 public class BattleCameraManager {
@@ -45,10 +48,10 @@ public class BattleCameraManager {
     public static CameraTransform computeTransform(float tickDelta) {
         ClientBattle battle = CobblemonClient.INSTANCE.getBattle();
         MinecraftClient client = MinecraftClient.getInstance();
-        if (battle == null || client.player == null) return null;
+        if (battle == null || client.player == null || client.world == null) return null;
 
-        PokemonEntity ally = findBattlePokemon(battle, true, client.player.getUuid());
-        PokemonEntity enemy = findBattlePokemon(battle, false, client.player.getUuid());
+        PokemonEntity ally = findBattlePokemon(client, battle, true, client.player.getUuid());
+        PokemonEntity enemy = findBattlePokemon(client, battle, false, client.player.getUuid());
 
         if (enemy == null) return null;
 
@@ -98,26 +101,70 @@ public class BattleCameraManager {
         return new CameraTransform(currentCamPos, currentYaw, currentPitch);
     }
 
-    private static PokemonEntity findBattlePokemon(ClientBattle battle, boolean findAlly, UUID playerUuid) {
-        for (ClientBattleActor actor : battle.getSide1().getActors()) {
+    private static PokemonEntity findBattlePokemon(MinecraftClient client, ClientBattle battle, boolean findAlly, UUID playerUuid) {
+        PokemonEntity fromSide1 = searchSide(client, battle.getSide1().getActors(), findAlly, playerUuid);
+        if (fromSide1 != null) return fromSide1;
+        return searchSide(client, battle.getSide2().getActors(), findAlly, playerUuid);
+    }
+
+    private static PokemonEntity searchSide(MinecraftClient client, Iterable<ClientBattleActor> actors, boolean findAlly, UUID playerUuid) {
+        for (ClientBattleActor actor : actors) {
             boolean isMe = actor.getUuid().equals(playerUuid);
             if (isMe == findAlly && !actor.getActivePokemon().isEmpty()) {
                 ActiveClientBattlePokemon active = actor.getActivePokemon().get(0);
-                if (active.getBattlePokemon() != null && active.getBattlePokemon().getEntity() != null) {
-                    return active.getBattlePokemon().getEntity();
+                ClientBattlePokemon battlePokemon = active.getBattlePokemon();
+                PokemonEntity resolved = resolveEntity(active, battlePokemon);
+                if (resolved != null) {
+                    return resolved;
                 }
-            }
-        }
-        for (ClientBattleActor actor : battle.getSide2().getActors()) {
-            boolean isMe = actor.getUuid().equals(playerUuid);
-            if (isMe == findAlly && !actor.getActivePokemon().isEmpty()) {
-                ActiveClientBattlePokemon active = actor.getActivePokemon().get(0);
-                if (active.getBattlePokemon() != null && active.getBattlePokemon().getEntity() != null) {
-                    return active.getBattlePokemon().getEntity();
+                if (client.world != null) {
+                    PokemonEntity nearest = findNearestPokemon(client, actor.getUuid());
+                    if (nearest != null) {
+                        return nearest;
+                    }
                 }
             }
         }
         return null;
+    }
+
+    private static PokemonEntity resolveEntity(Object... candidates) {
+        for (Object obj : candidates) {
+            if (obj == null) continue;
+            for (String methodName : new String[]{"getEntity", "getEntity$common", "getPokemonEntity"}) {
+                try {
+                    Method m = obj.getClass().getMethod(methodName);
+                    Object res = m.invoke(obj);
+                    if (res instanceof PokemonEntity pe) {
+                        return pe;
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static PokemonEntity findNearestPokemon(MinecraftClient client, UUID ownerUuid) {
+        if (client.world == null || client.player == null) return null;
+        PokemonEntity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (Entity entity : client.world.getEntities()) {
+            if (entity instanceof PokemonEntity pe) {
+                UUID owner = pe.getOwnerUuid();
+                boolean ownerMatches = ownerUuid.equals(client.player.getUuid())
+                        ? client.player.getUuid().equals(owner)
+                        : owner == null;
+                if (ownerMatches) {
+                    double d = pe.squaredDistanceTo(client.player);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = pe;
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     public record CameraTransform(Vec3d pos, float yaw, float pitch) {}
