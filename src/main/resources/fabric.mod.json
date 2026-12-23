@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "evilmonn_cam",
+  "version": "${version}",
+  "name": "Evilmonn Battle Camera",
+  "description": "Cámara cinematográfica clásica para batallas de Cobblemon.",
+  "authors": [
+    "Carlos Alcocer"
+  ],
+  "environment": "client",
+  "mixins": [
+    "evilmonn_cam.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.1",
+    "cobblemon": "*"
+  }
+}
