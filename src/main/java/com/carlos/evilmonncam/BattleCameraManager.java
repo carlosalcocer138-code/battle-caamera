@@ -15,16 +15,19 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public class BattleCameraManager {
     private static boolean inBattle = false;
     private static long battleStartTime = 0L;
 
-    // Anclas para que la cámara no tiemble ni gire feo si un Pokémon se mueve de lado
-    private static UUID lastAllyUuid = null;
-    private static UUID lastEnemyUuid = null;
+    // Anclas fijas para evitar que movimientos laterales de Pokémon cercanos muevan la cámara
+    private static UUID lockedAllyUuid = null;
+    private static UUID lockedEnemyUuid = null;
     private static Vec3d anchorAllyPos = null;
     private static Vec3d anchorEnemyPos = null;
 
@@ -50,8 +53,8 @@ public class BattleCameraManager {
 
     private static void resetBattleState() {
         inBattle = false;
-        lastAllyUuid = null;
-        lastEnemyUuid = null;
+        lockedAllyUuid = null;
+        lockedEnemyUuid = null;
         anchorAllyPos = null;
         anchorEnemyPos = null;
     }
@@ -61,13 +64,18 @@ public class BattleCameraManager {
         MinecraftClient client = MinecraftClient.getInstance();
         if (battle == null || client.player == null || client.world == null) return null;
 
-        PokemonEntity ally = findBattlePokemon(client, battle, true, client.player.getUuid());
-        PokemonEntity enemy = findBattlePokemon(client, battle, false, client.player.getUuid());
+        PokemonEntity ally = findBattlePokemon(client, battle, true, client.player.getUuid(), null);
+        UUID selectedTargetUuid = resolveSelectedTargetUuid(client.currentScreen);
+        PokemonEntity enemy = findBattlePokemon(client, battle, false, client.player.getUuid(), selectedTargetUuid);
 
         if (enemy == null) return null;
 
         Vec3d liveEnemyPos = enemy.getLerpedPos(tickDelta).add(0, enemy.getHeight() * 0.6, 0);
-        updateAnchors(ally, enemy, tickDelta, liveEnemyPos);
+        Vec3d liveAllyPos = ally != null
+                ? ally.getLerpedPos(tickDelta).add(0, ally.getHeight() * 0.55, 0)
+                : null;
+
+        updateLockedAnchors(ally, enemy, liveAllyPos, liveEnemyPos);
 
         Vec3d stableEnemyPos = anchorEnemyPos != null ? anchorEnemyPos : liveEnemyPos;
         Vec3d targetPos;
@@ -75,14 +83,21 @@ public class BattleCameraManager {
 
         long elapsed = System.currentTimeMillis() - battleStartTime;
 
-        if (elapsed < INTRO_DURATION_MS || ally == null) {
-            // FASE 1: Corte directo mostrando al Pokémon enemigo de frente
-            Vec3d enemyForward = Vec3d.fromPolar(0, enemy.getYaw()).normalize();
-            targetPos = liveEnemyPos.add(enemyForward.multiply(2.8)).add(0, 0.5, 0);
-            targetPos = resolveCameraPosition(client, liveEnemyPos, targetPos, enemyForward.multiply(2.8).add(0, 0.5, 0));
-            lookAtPos = liveEnemyPos;
+        if (elapsed < INTRO_DURATION_MS || ally == null || liveAllyPos == null) {
+            // FASE 1: Vista frontal directa al Pokémon objetivo (sin depender de vecinos)
+            Vec3d refOrigin = liveAllyPos != null ? liveAllyPos : client.player.getPos();
+            Vec3d toTarget = stableEnemyPos.subtract(refOrigin);
+            Vec3d flatDir = new Vec3d(toTarget.x, 0, toTarget.z);
+            if (flatDir.lengthSquared() < 0.0001) {
+                flatDir = Vec3d.fromPolar(0, enemy.getYaw()).normalize();
+            } else {
+                flatDir = flatDir.normalize();
+            }
+
+            Vec3d desiredFrontPos = stableEnemyPos.add(flatDir.multiply(2.8)).add(0, 0.55, 0);
+            targetPos = resolveCameraPosition(client, stableEnemyPos, desiredFrontPos, flatDir.multiply(2.8).add(0, 0.55, 0));
+            lookAtPos = stableEnemyPos;
         } else {
-            Vec3d liveAllyPos = ally.getLerpedPos(tickDelta).add(0, ally.getHeight() * 0.55, 0);
             Vec3d stableAllyPos = anchorAllyPos != null ? anchorAllyPos : liveAllyPos;
 
             Vec3d dirToEnemy = stableEnemyPos.subtract(stableAllyPos);
@@ -93,18 +108,18 @@ public class BattleCameraManager {
             }
 
             Vec3d sideOffset = new Vec3d(-dirToEnemy.z, 0, dirToEnemy.x).normalize();
-            lookAtPos = liveAllyPos.lerp(liveEnemyPos, 0.55);
+            lookAtPos = stableAllyPos.lerp(stableEnemyPos, 0.58);
 
             // Candidatos detrás de tu Pokémon (evitando bloques que tapen)
             Vec3d backBase = dirToEnemy.multiply(-2.8).add(0, 1.45, 0);
             Vec3d[] candidates = new Vec3d[]{
-                    liveAllyPos.add(backBase).add(sideOffset.multiply(0.55)),
-                    liveAllyPos.add(backBase).subtract(sideOffset.multiply(0.55)),
-                    liveAllyPos.add(dirToEnemy.multiply(-2.2)).add(0, 2.2, 0),
-                    liveAllyPos.add(dirToEnemy.multiply(-1.6)).add(0, 1.2, 0)
+                    stableAllyPos.add(backBase).add(sideOffset.multiply(0.55)),
+                    stableAllyPos.add(backBase).subtract(sideOffset.multiply(0.55)),
+                    stableAllyPos.add(dirToEnemy.multiply(-2.2)).add(0, 2.2, 0),
+                    stableAllyPos.add(dirToEnemy.multiply(-1.6)).add(0, 1.2, 0)
             };
 
-            targetPos = pickUnobstructedPosition(client, lookAtPos, liveAllyPos, candidates);
+            targetPos = pickUnobstructedPosition(client, lookAtPos, stableAllyPos, candidates);
         }
 
         Vec3d diff = lookAtPos.subtract(targetPos);
@@ -115,32 +130,61 @@ public class BattleCameraManager {
         return new CameraTransform(targetPos, targetYaw, targetPitch);
     }
 
-    private static void updateAnchors(PokemonEntity ally, PokemonEntity enemy, float tickDelta, Vec3d liveEnemyPos) {
+    private static void updateLockedAnchors(PokemonEntity ally, PokemonEntity enemy, Vec3d liveAllyPos, Vec3d liveEnemyPos) {
         UUID currentEnemyUuid = enemy.getUuid();
-        if (!currentEnemyUuid.equals(lastEnemyUuid) || anchorEnemyPos == null) {
-            lastEnemyUuid = currentEnemyUuid;
+        if (!currentEnemyUuid.equals(lockedEnemyUuid) || anchorEnemyPos == null) {
+            lockedEnemyUuid = currentEnemyUuid;
             anchorEnemyPos = liveEnemyPos;
-        } else {
-            // Corrección muy lenta solo si el combate se desplaza de zona, ignorando pasitos laterales
-            double dist = anchorEnemyPos.distanceTo(liveEnemyPos);
-            if (dist > 4.5) {
-                anchorEnemyPos = anchorEnemyPos.lerp(liveEnemyPos, 0.25);
-            }
         }
 
-        if (ally != null) {
+        if (ally != null && liveAllyPos != null) {
             UUID currentAllyUuid = ally.getUuid();
-            Vec3d liveAllyPos = ally.getLerpedPos(tickDelta).add(0, ally.getHeight() * 0.55, 0);
-            if (!currentAllyUuid.equals(lastAllyUuid) || anchorAllyPos == null) {
-                lastAllyUuid = currentAllyUuid;
+            if (!currentAllyUuid.equals(lockedAllyUuid) || anchorAllyPos == null) {
+                lockedAllyUuid = currentAllyUuid;
                 anchorAllyPos = liveAllyPos;
-            } else {
-                double dist = anchorAllyPos.distanceTo(liveAllyPos);
-                if (dist > 4.5) {
-                    anchorAllyPos = anchorAllyPos.lerp(liveAllyPos, 0.25);
+            }
+        }
+    }
+
+    private static UUID resolveSelectedTargetUuid(Object screen) {
+        if (screen == null) return null;
+        String[] memberNames = {"getSelectedPokemon", "getTargetPokemon", "selectedPokemon", "targetPokemon"};
+        for (String name : memberNames) {
+            Object candidate = invokeOrRead(screen, name);
+            if (candidate != null) {
+                Object uuidObj = invokeOrRead(candidate, "getUuid");
+                if (uuidObj instanceof UUID uuid) {
+                    return uuid;
+                }
+                Object pokemonObj = invokeOrRead(candidate, "getPokemon");
+                if (pokemonObj != null) {
+                    Object pUuid = invokeOrRead(pokemonObj, "getUuid");
+                    if (pUuid instanceof UUID uuid) {
+                        return uuid;
+                    }
                 }
             }
         }
+        return null;
+    }
+
+    private static Object invokeOrRead(Object target, String name) {
+        try {
+            Method m = target.getClass().getMethod(name);
+            return m.invoke(target);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        Class<?> clazz = target.getClass();
+        while (clazz != null) {
+            try {
+                Field f = clazz.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (ReflectiveOperationException ignored) {
+                clazz = clazz.getSuperclass();
+            }
+        }
+        return null;
     }
 
     private static Vec3d pickUnobstructedPosition(MinecraftClient client, Vec3d lookAtPos, Vec3d allyPos, Vec3d[] candidates) {
@@ -159,7 +203,6 @@ public class BattleCameraManager {
             }
         }
 
-        // Último recurso: recortar también desde el punto de mira para no meter la cámara dentro de un bloque
         return clipAgainstBlocks(client, lookAtPos, bestPos);
     }
 
@@ -185,7 +228,6 @@ public class BattleCameraManager {
             Vec3d hitPos = hit.getPos();
             Vec3d dir = start.subtract(hitPos);
             if (dir.lengthSquared() > 0.0001) {
-                // Deja un pequeño margen de 0.25 bloques delante del muro
                 return hitPos.add(dir.normalize().multiply(0.25));
             }
             return hitPos;
@@ -193,31 +235,57 @@ public class BattleCameraManager {
         return end;
     }
 
-    private static PokemonEntity findBattlePokemon(MinecraftClient client, ClientBattle battle, boolean findAlly, UUID playerUuid) {
-        PokemonEntity fromSide1 = searchSide(client, battle.getSide1().getActors(), findAlly, playerUuid);
-        if (fromSide1 != null) return fromSide1;
-        return searchSide(client, battle.getSide2().getActors(), findAlly, playerUuid);
+    private static PokemonEntity findBattlePokemon(MinecraftClient client, ClientBattle battle, boolean findAlly, UUID playerUuid, UUID preferredUuid) {
+        List<PokemonEntity> candidates = new ArrayList<>();
+        collectSideEntities(client, battle.getSide1().getActors(), findAlly, playerUuid, candidates);
+        collectSideEntities(client, battle.getSide2().getActors(), findAlly, playerUuid, candidates);
+
+        if (preferredUuid != null) {
+            for (PokemonEntity pe : candidates) {
+                if (preferredUuid.equals(pe.getUuid())) {
+                    return pe;
+                }
+            }
+        }
+
+        UUID lockedUuid = findAlly ? lockedAllyUuid : lockedEnemyUuid;
+        if (lockedUuid != null) {
+            for (PokemonEntity pe : candidates) {
+                if (lockedUuid.equals(pe.getUuid())) {
+                    return pe;
+                }
+            }
+        }
+
+        if (!candidates.isEmpty()) {
+            return candidates.get(0);
+        }
+
+        if (client.world != null && !findAlly) {
+            return findNearestWildOrEnemyPokemon(client, preferredUuid);
+        }
+        return null;
     }
 
-    private static PokemonEntity searchSide(MinecraftClient client, Iterable<ClientBattleActor> actors, boolean findAlly, UUID playerUuid) {
+    private static void collectSideEntities(
+            MinecraftClient client,
+            Iterable<ClientBattleActor> actors,
+            boolean findAlly,
+            UUID playerUuid,
+            List<PokemonEntity> out
+    ) {
         for (ClientBattleActor actor : actors) {
             boolean isMe = actor.getUuid().equals(playerUuid);
             if (isMe == findAlly && !actor.getActivePokemon().isEmpty()) {
-                ActiveClientBattlePokemon active = actor.getActivePokemon().get(0);
-                ClientBattlePokemon battlePokemon = active.getBattlePokemon();
-                PokemonEntity resolved = resolveEntity(active, battlePokemon);
-                if (resolved != null) {
-                    return resolved;
-                }
-                if (client.world != null) {
-                    PokemonEntity nearest = findNearestPokemon(client, actor.getUuid());
-                    if (nearest != null) {
-                        return nearest;
+                for (ActiveClientBattlePokemon active : actor.getActivePokemon()) {
+                    ClientBattlePokemon battlePokemon = active.getBattlePokemon();
+                    PokemonEntity resolved = resolveEntity(active, battlePokemon);
+                    if (resolved != null && !out.contains(resolved)) {
+                        out.add(resolved);
                     }
                 }
             }
         }
-        return null;
     }
 
     private static PokemonEntity resolveEntity(Object... candidates) {
@@ -237,17 +305,16 @@ public class BattleCameraManager {
         return null;
     }
 
-    private static PokemonEntity findNearestPokemon(MinecraftClient client, UUID ownerUuid) {
+    private static PokemonEntity findNearestWildOrEnemyPokemon(MinecraftClient client, UUID preferredUuid) {
         if (client.world == null || client.player == null) return null;
         PokemonEntity best = null;
         double bestDistSq = Double.MAX_VALUE;
         for (Entity entity : client.world.getEntities()) {
             if (entity instanceof PokemonEntity pe) {
-                UUID owner = pe.getOwnerUuid();
-                boolean ownerMatches = ownerUuid.equals(client.player.getUuid())
-                        ? client.player.getUuid().equals(owner)
-                        : owner == null;
-                if (ownerMatches) {
+                if (preferredUuid != null && preferredUuid.equals(pe.getUuid())) {
+                    return pe;
+                }
+                if (pe.getOwnerUuid() == null) {
                     double d = pe.squaredDistanceTo(client.player);
                     if (d < bestDistSq) {
                         bestDistSq = d;
