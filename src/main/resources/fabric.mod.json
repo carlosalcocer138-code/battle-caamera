@@ -3,7 +3,7 @@
   "id": "evilmonn_cam",
   "version": "${version}",
   "name": "Evilmonn Battle Camera",
-  "description": "Cámara cinematográfica clásica para batallas de Cobblemon.",
+  "description": "Cámara cinematográfica clásica sincronizada para batallas de Cobblemon.",
   "authors": [
     "Carlos Alcocer"
   ],
