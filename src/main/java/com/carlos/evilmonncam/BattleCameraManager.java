@@ -5,6 +5,7 @@ import com.cobblemon.mod.common.client.battle.ActiveClientBattlePokemon;
 import com.cobblemon.mod.common.client.battle.ClientBattle;
 import com.cobblemon.mod.common.client.battle.ClientBattleActor;
 import com.cobblemon.mod.common.client.battle.ClientBattlePokemon;
+import com.cobblemon.mod.common.client.gui.battle.BattleGUI;
 import com.cobblemon.mod.common.entity.pokemon.PokemonEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
@@ -34,7 +35,11 @@ public class BattleCameraManager {
             inBattle = true;
             battleStartTime = System.currentTimeMillis();
         }
-        return true;
+
+        // Sincronización nativa con la tecla R de Cobblemon:
+        // Si el jugador presionó R para minimizar la BattleGUI (moverse/capturar),
+        // client.currentScreen deja de ser BattleGUI y la cámara se desactiva al instante.
+        return client.currentScreen instanceof BattleGUI;
     }
 
     public static CameraTransform computeTransform(float tickDelta) {
@@ -82,7 +87,6 @@ public class BattleCameraManager {
         float targetYaw = (float) (MathHelper.atan2(diff.z, diff.x) * (180.0 / Math.PI)) - 90.0f;
         float targetPitch = (float) (-(MathHelper.atan2(diff.y, horizDist) * (180.0 / Math.PI)));
 
-        // Sin lerp desde el jugador: corte directo y estable sin temblores
         return new CameraTransform(targetPos, targetYaw, targetPitch);
     }
 
