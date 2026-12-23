@@ -31,7 +31,7 @@ public class BattleCameraManager {
     private static Vec3d anchorAllyPos = null;
     private static Vec3d anchorEnemyPos = null;
 
-    // Duración del enfoque al enemigo antes del corte limpio a la cámara de combate (1.6 segundos)
+    // Duración del enfoque frontal al enemigo antes del corte limpio a la cámara de combate (1.6 s)
     private static final long INTRO_DURATION_MS = 1600;
 
     public static boolean isBattleCameraActive() {
@@ -84,20 +84,25 @@ public class BattleCameraManager {
         long elapsed = System.currentTimeMillis() - battleStartTime;
 
         if (elapsed < INTRO_DURATION_MS || ally == null || liveAllyPos == null) {
-            // FASE 1: Vista frontal directa al Pokémon objetivo (sin depender de vecinos)
-            Vec3d refOrigin = liveAllyPos != null ? liveAllyPos : client.player.getPos();
-            Vec3d toTarget = stableEnemyPos.subtract(refOrigin);
-            Vec3d flatDir = new Vec3d(toTarget.x, 0, toTarget.z);
-            if (flatDir.lengthSquared() < 0.0001) {
-                flatDir = Vec3d.fromPolar(0, enemy.getYaw()).normalize();
+            // FASE 1: Justo de frente a la cara del Pokémon enemigo (dirección hacia donde mira)
+            Vec3d enemyFacing = enemy.getRotationVec(tickDelta);
+            Vec3d frontDir = new Vec3d(enemyFacing.x, 0, enemyFacing.z);
+            if (frontDir.lengthSquared() < 0.0001) {
+                frontDir = Vec3d.fromPolar(0, enemy.getYaw());
+                frontDir = new Vec3d(frontDir.x, 0, frontDir.z);
+            }
+            if (frontDir.lengthSquared() < 0.0001) {
+                frontDir = new Vec3d(0, 0, 1);
             } else {
-                flatDir = flatDir.normalize();
+                frontDir = frontDir.normalize();
             }
 
-            Vec3d desiredFrontPos = stableEnemyPos.add(flatDir.multiply(2.8)).add(0, 0.55, 0);
-            targetPos = resolveCameraPosition(client, stableEnemyPos, desiredFrontPos, flatDir.multiply(2.8).add(0, 0.55, 0));
+            Vec3d offset = frontDir.multiply(2.8).add(0, 0.45, 0);
+            Vec3d desiredFrontPos = stableEnemyPos.add(offset);
+            targetPos = resolveCameraPosition(client, stableEnemyPos, desiredFrontPos, offset);
             lookAtPos = stableEnemyPos;
         } else {
+            // FASE 2: Corte limpio a la cámara cinematográfica detrás de tu Pokémon
             Vec3d stableAllyPos = anchorAllyPos != null ? anchorAllyPos : liveAllyPos;
 
             Vec3d dirToEnemy = stableEnemyPos.subtract(stableAllyPos);
@@ -110,7 +115,6 @@ public class BattleCameraManager {
             Vec3d sideOffset = new Vec3d(-dirToEnemy.z, 0, dirToEnemy.x).normalize();
             lookAtPos = stableAllyPos.lerp(stableEnemyPos, 0.58);
 
-            // Candidatos detrás de tu Pokémon (evitando bloques que tapen)
             Vec3d backBase = dirToEnemy.multiply(-2.8).add(0, 1.45, 0);
             Vec3d[] candidates = new Vec3d[]{
                     stableAllyPos.add(backBase).add(sideOffset.multiply(0.55)),
